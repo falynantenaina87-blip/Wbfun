@@ -132,12 +132,14 @@ jobs:
       - name: Générer et alléger le projet Android (R8 + ShrinkResources)
         run: |
           npx cap add android
+          npx cap sync android
+          test -f android/app/src/main/assets/public/index.html
           # Copier les icônes PWA dans les ressources mipmap Android
+          rm -rf android/app/src/main/res/mipmap-anydpi-v26
           for dir in mipmap-mdpi mipmap-hdpi mipmap-xhdpi mipmap-xxhdpi mipmap-xxxhdpi; do
             mkdir -p "android/app/src/main/res/$dir"
             cp public/pwa-192x192.png "android/app/src/main/res/$dir/ic_launcher.png"
             cp public/pwa-192x192.png "android/app/src/main/res/$dir/ic_launcher_round.png"
-            cp public/pwa-512x512.png "android/app/src/main/res/$dir/ic_launcher_foreground.png"
           done
           # Activer R8 minifyEnabled & shrinkResources pour une version légère
           python3 - <<'PY'
@@ -212,12 +214,52 @@ jobs:
           rm -f /tmp/wallblock-release.keystore /tmp/wall-block-aligned.apk
           ls -lh release-artifacts/wall-block-android-lite.apk
 
-      - name: Déposer l'APK Release signé
+      - name: Déposer l'APK Release signé (prêt à installer)
         if: steps.check_secrets.outputs.has_keystore == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: android-lite-apk
           path: release-artifacts/wall-block-android-lite.apk
+
+      - name: Signer un APK de test installable (si secrets absents sur branche)
+        if: steps.check_secrets.outputs.has_keystore == 'false'
+        run: |
+          mkdir -p release-artifacts
+          keytool -genkeypair -noprompt \
+            -keystore /tmp/wallblock-preview.keystore \
+            -alias wallblockpreview \
+            -keyalg RSA -keysize 2048 -validity 365 \
+            -storepass wallblockpreview -keypass wallblockpreview \
+            -dname "CN=Wall Block Preview, O=WallBlock, C=FR"
+
+          BUILD_TOOLS_DIR=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)
+          UNSIGNED_APK="android/app/build/outputs/apk/release/app-release-unsigned.apk"
+          if [[ ! -f "$UNSIGNED_APK" ]]; then
+            UNSIGNED_APK=$(find android/app/build/outputs/apk/release -name "*.apk" | head -n 1)
+          fi
+
+          "$BUILD_TOOLS_DIR/zipalign" -f -p 4 "$UNSIGNED_APK" /tmp/wall-block-preview-aligned.apk
+          "$BUILD_TOOLS_DIR/apksigner" sign \
+            --ks /tmp/wallblock-preview.keystore \
+            --ks-key-alias wallblockpreview \
+            --ks-pass "pass:wallblockpreview" \
+            --key-pass "pass:wallblockpreview" \
+            --v1-signing-enabled true \
+            --v2-signing-enabled true \
+            --v3-signing-enabled true \
+            --out release-artifacts/wall-block-android-preview.apk \
+            /tmp/wall-block-preview-aligned.apk
+
+          "$BUILD_TOOLS_DIR/apksigner" verify --print-certs release-artifacts/wall-block-android-preview.apk
+          rm -f /tmp/wallblock-preview.keystore /tmp/wall-block-preview-aligned.apk
+          ls -lh release-artifacts/wall-block-android-preview.apk
+
+      - name: Déposer l'APK de test installable
+        if: steps.check_secrets.outputs.has_keystore == 'false'
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-preview-apk
+          path: release-artifacts/wall-block-android-preview.apk
 
   publish-release:
     name: Publier la GitHub Release
