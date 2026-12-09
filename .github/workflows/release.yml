@@ -2,8 +2,11 @@ name: Robot Compilateur & Release (Version Légère)
 
 on:
   push:
+    branches:
+      - '**'
     tags:
       - 'v*'
+  pull_request:
   workflow_dispatch:
     inputs:
       release_tag:
@@ -13,6 +16,10 @@ on:
 
 permissions:
   contents: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build-web-lite:
@@ -26,10 +33,14 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: '20'
-          cache: 'npm'
 
       - name: Installer les dépendances
-        run: npm ci
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci --no-audit --no-fund
+          else
+            npm install --no-audit --no-fund
+          fi
 
       - name: Vérifier TypeScript (lint)
         run: npx tsc --noEmit
@@ -77,11 +88,15 @@ jobs:
             echo "has_keystore=true" >> "$GITHUB_OUTPUT"
           else
             echo "has_keystore=false" >> "$GITHUB_OUTPUT"
-            if [[ "${{ github.ref }}" == refs/tags/v* ]]; then
+            if [[ "${{ github.ref }}" == refs/tags/v* || ( "${{ github.event_name }}" == "workflow_dispatch" && -n "${{ inputs.release_tag }}" ) ]]; then
               echo "::error::Secrets de signature manquants (ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD). Aucun APK ne sera signé avec une clé aléatoire afin de préserver une signature inchangée."
               exit 1
             else
-              echo "::warning::Secrets de signature absents : l'APK signé ne sera pas généré sur ce lancement manuel."
+              echo "::warning::Secrets de signature absents : l'APK léger sera compilé mais non signé tant que les 4 secrets keystore ne sont pas configurés."
+              {
+                echo "### Signature APK en attente"
+                echo "Ajoutez les 4 secrets (\`ANDROID_KEYSTORE_BASE64\`, \`ANDROID_KEYSTORE_PASSWORD\`, \`ANDROID_KEY_ALIAS\`, \`ANDROID_KEY_PASSWORD\`) dans **Settings > Secrets and variables > Actions** pour signer l'APK avec votre certificat permanent."
+              } >> "$GITHUB_STEP_SUMMARY"
             fi
           fi
 
@@ -95,19 +110,24 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: '20'
-          cache: 'npm'
 
-      - name: Installer Java 17
+      - name: Installer Java 21
         uses: actions/setup-java@v4
         with:
           distribution: 'temurin'
-          java-version: '17'
+          java-version: '21'
 
       - name: Configurer Android SDK
         uses: android-actions/setup-android@v3
 
-      - name: Installer Capacitor (sans alourdir package.json)
-        run: npm install --no-save --no-package-lock @capacitor/core @capacitor/cli @capacitor/android
+      - name: Installer les dépendances + Capacitor (sans modifier package.json)
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci --no-audit --no-fund
+          else
+            npm install --no-audit --no-fund
+          fi
+          npm install --no-save --no-package-lock --no-audit --no-fund @capacitor/core @capacitor/cli @capacitor/android
 
       - name: Générer et alléger le projet Android (R8 + ShrinkResources)
         run: |
@@ -124,22 +144,29 @@ jobs:
           from pathlib import Path
           import os, re
 
-          gradle_path = Path("android/app/build.gradle")
-          content = gradle_path.read_text(encoding="utf-8")
-
           tag = os.environ.get("GITHUB_REF_NAME", "1.0.0").lstrip("v")
           if not re.match(r"^\d+(\.\d+)*$", tag):
               tag = "1.0.0"
           run_num = os.environ.get("GITHUB_RUN_NUMBER", "1")
 
-          content = re.sub(r"versionCode\s+\d+", f"versionCode {run_num}", content)
-          content = re.sub(r'versionName\s+"[^"]+"', f'versionName "{tag}"', content)
-          content = re.sub(
-              r"minifyEnabled\s+false",
-              "minifyEnabled true\n            shrinkResources true",
-              content,
-          )
-          gradle_path.write_text(content, encoding="utf-8")
+          for candidate in ["android/app/build.gradle", "android/app/build.gradle.kts"]:
+              gradle_path = Path(candidate)
+              if not gradle_path.exists():
+                  continue
+              content = gradle_path.read_text(encoding="utf-8")
+              content = re.sub(r"versionCode(\s*=?\s*)\d+", rf"versionCode\g<1>{run_num}", content)
+              content = re.sub(r'versionName(\s*=?\s*)"[^"]+"', rf'versionName\g<1>"{tag}"', content)
+              content = re.sub(
+                  r"minifyEnabled\s+false",
+                  "minifyEnabled true\n            shrinkResources true",
+                  content,
+              )
+              content = re.sub(
+                  r"isMinifyEnabled\s*=\s*false",
+                  "isMinifyEnabled = true\n            isShrinkResources = true",
+                  content,
+              )
+              gradle_path.write_text(content, encoding="utf-8")
           PY
 
       - name: Compiler l'APK Release non signé (léger)
@@ -196,7 +223,7 @@ jobs:
     name: Publier la GitHub Release
     runs-on: ubuntu-latest
     needs: [build-web-lite, build-android-lite]
-    if: startsWith(github.ref, 'refs/tags/v') || github.event.inputs.release_tag != ''
+    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.release_tag != '')
     steps:
       - name: Récupérer les artefacts compilés
         uses: actions/download-artifact@v4
@@ -216,8 +243,8 @@ jobs:
       - name: Publier la Release GitHub
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ github.event.inputs.release_tag != '' && github.event.inputs.release_tag || github.ref_name }}
-          name: "Wall Block ${{ github.event.inputs.release_tag != '' && github.event.inputs.release_tag || github.ref_name }} (Version Légère)"
+          tag_name: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag != '' && inputs.release_tag || github.ref_name }}
+          name: "Wall Block ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag != '' && inputs.release_tag || github.ref_name }} (Version Légère)"
           body: |
             ### Wall Block — Release Officielle Légère (100 % Hors Ligne)
             - **Bundle Web PWA hors-ligne** : `wall-block-web-offline-lite.zip`

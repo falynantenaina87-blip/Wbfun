@@ -1,9 +1,15 @@
 # Robot Compilateur & Signature Inchangée (GitHub Releases)
 
-Le workflow `.github/workflows/release.yml` compile automatiquement :
-1. **`wall-block-web-offline-lite.zip`** : version Web PWA 100 % hors-ligne minifiée après exécution de `tsc --noEmit` et de tous les tests moteur.
-2. **`wall-block-android-lite.apk`** : APK Android léger (avec `minifyEnabled true` et `shrinkResources true` via R8) signé avec un certificat unique et permanent.
-3. **`SHA256SUMS.txt`** : somme de contrôle cryptographique de chaque fichier publié.
+Le workflow `.github/workflows/release.yml` se déclenche automatiquement :
+- **À chaque push / pull request** : compile, teste et produit le bundle Web léger (ainsi que l'APK signé si les secrets sont configurés).
+- **À chaque tag `v*`** (ex. `git tag v1.0.0 && git push --tags`) ou via **Actions > Run workflow** avec un tag : publie la **GitHub Release** officielle avec :
+  1. **`wall-block-web-offline-lite.zip`** : version Web PWA 100 % hors-ligne minifiée.
+  2. **`wall-block-android-lite.apk`** : APK Android léger (R8 `minifyEnabled` + `shrinkResources`) signé avec votre certificat permanent.
+  3. **`SHA256SUMS.txt`** : somme de contrôle cryptographique de chaque fichier publié.
+
+## Vérifier dans l'onglet GitHub Actions
+1. Vérifiez que le dossier `.github/workflows/release.yml` est bien présent sur votre branche par défaut (`main` ou `master`) dans GitHub.
+2. Si c'est un fork ou un nouveau dépôt, assurez-vous dans **Actions** que les workflows sont activés (*"I understand my workflows, go ahead and enable them"*), puis poussez un commit ou cliquez sur **Run workflow**.
 
 ## Préserver une signature propre et inchangée (à faire 1 seule fois)
 
@@ -20,4 +26,4 @@ Ajoutez ensuite ces **4 Secrets** dans GitHub (`Settings > Secrets and variables
 - `ANDROID_KEY_ALIAS` : `wallblock`
 - `ANDROID_KEY_PASSWORD` : le mot de passe de la clé
 
-> ⚠️ Ne perdez pas ce fichier `.jks` et ne le commitez jamais dans Git. Tant que ces 4 Secrets restent identiques, le robot compilateur garantit une signature SHA-256 propre et inchangée à chaque tag (`git tag v1.0.0 && git push --tags`).
+> ⚠️ Ne perdez pas ce fichier `.jks` et ne le commitez jamais dans Git. Tant que ces 4 Secrets restent identiques, le robot compilateur garantit une signature SHA-256 propre et inchangée à chaque release.
