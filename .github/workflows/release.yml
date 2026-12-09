@@ -1,0 +1,231 @@
+name: Robot Compilateur & Release (Version Légère)
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Tag de release optionnel (ex: v1.0.0) pour publier une Release'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+jobs:
+  build-web-lite:
+    name: Compiler & Tester (Web Hors-Ligne Léger)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Récupérer le dépôt
+        uses: actions/checkout@v4
+
+      - name: Installer Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+
+      - name: Installer les dépendances
+        run: npm ci
+
+      - name: Vérifier TypeScript (lint)
+        run: npx tsc --noEmit
+
+      - name: Exécuter les tests du moteur (règles, IA, entraîneur)
+        run: npx tsx --test src/game/engine.test.ts
+
+      - name: Compiler la version Web PWA légère
+        run: npm run build
+
+      - name: Empaqueter l'archive Web hors-ligne légère
+        run: |
+          mkdir -p release-artifacts
+          (cd dist && zip -r -9 ../release-artifacts/wall-block-web-offline-lite.zip .)
+          ls -lh release-artifacts/wall-block-web-offline-lite.zip
+
+      - name: Déposer l'artefact Web léger
+        uses: actions/upload-artifact@v4
+        with:
+          name: web-lite-bundle
+          path: |
+            dist/
+            release-artifacts/wall-block-web-offline-lite.zip
+
+  build-android-lite:
+    name: Compiler Android APK Léger (Signature Inchangée)
+    runs-on: ubuntu-latest
+    needs: build-web-lite
+    outputs:
+      apk_signed: ${{ steps.check_secrets.outputs.has_keystore }}
+      cert_sha256: ${{ steps.sign_apk.outputs.cert_sha256 }}
+    steps:
+      - name: Récupérer le dépôt
+        uses: actions/checkout@v4
+
+      - name: Vérifier la présence du Keystore permanent
+        id: check_secrets
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [[ -n "$KEYSTORE_B64" && -n "$KEYSTORE_PASS" && -n "$KEY_ALIAS" && -n "$KEY_PASS" ]]; then
+            echo "has_keystore=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_keystore=false" >> "$GITHUB_OUTPUT"
+            if [[ "${{ github.ref }}" == refs/tags/v* ]]; then
+              echo "::error::Secrets de signature manquants (ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD). Aucun APK ne sera signé avec une clé aléatoire afin de préserver une signature inchangée."
+              exit 1
+            else
+              echo "::warning::Secrets de signature absents : l'APK signé ne sera pas généré sur ce lancement manuel."
+            fi
+          fi
+
+      - name: Récupérer le bundle Web compilé
+        uses: actions/download-artifact@v4
+        with:
+          name: web-lite-bundle
+          path: .
+
+      - name: Installer Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+
+      - name: Installer Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Configurer Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Installer Capacitor (sans alourdir package.json)
+        run: npm install --no-save --no-package-lock @capacitor/core @capacitor/cli @capacitor/android
+
+      - name: Générer et alléger le projet Android (R8 + ShrinkResources)
+        run: |
+          npx cap add android
+          # Copier les icônes PWA dans les ressources mipmap Android
+          for dir in mipmap-mdpi mipmap-hdpi mipmap-xhdpi mipmap-xxhdpi mipmap-xxxhdpi; do
+            mkdir -p "android/app/src/main/res/$dir"
+            cp public/pwa-192x192.png "android/app/src/main/res/$dir/ic_launcher.png"
+            cp public/pwa-192x192.png "android/app/src/main/res/$dir/ic_launcher_round.png"
+            cp public/pwa-512x512.png "android/app/src/main/res/$dir/ic_launcher_foreground.png"
+          done
+          # Activer R8 minifyEnabled & shrinkResources pour une version légère
+          python3 - <<'PY'
+          from pathlib import Path
+          import os, re
+
+          gradle_path = Path("android/app/build.gradle")
+          content = gradle_path.read_text(encoding="utf-8")
+
+          tag = os.environ.get("GITHUB_REF_NAME", "1.0.0").lstrip("v")
+          if not re.match(r"^\d+(\.\d+)*$", tag):
+              tag = "1.0.0"
+          run_num = os.environ.get("GITHUB_RUN_NUMBER", "1")
+
+          content = re.sub(r"versionCode\s+\d+", f"versionCode {run_num}", content)
+          content = re.sub(r'versionName\s+"[^"]+"', f'versionName "{tag}"', content)
+          content = re.sub(
+              r"minifyEnabled\s+false",
+              "minifyEnabled true\n            shrinkResources true",
+              content,
+          )
+          gradle_path.write_text(content, encoding="utf-8")
+          PY
+
+      - name: Compiler l'APK Release non signé (léger)
+        run: |
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleRelease --no-daemon
+
+      - name: Aligner et signer avec le certificat permanent inchangé
+        id: sign_apk
+        if: steps.check_secrets.outputs.has_keystore == 'true'
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          mkdir -p release-artifacts
+          echo "$KEYSTORE_B64" | base64 --decode > /tmp/wallblock-release.keystore
+
+          BUILD_TOOLS_DIR=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)
+          UNSIGNED_APK="android/app/build/outputs/apk/release/app-release-unsigned.apk"
+          if [[ ! -f "$UNSIGNED_APK" ]]; then
+            UNSIGNED_APK=$(find android/app/build/outputs/apk/release -name "*.apk" | head -n 1)
+          fi
+
+          "$BUILD_TOOLS_DIR/zipalign" -f -p 4 "$UNSIGNED_APK" /tmp/wall-block-aligned.apk
+          "$BUILD_TOOLS_DIR/apksigner" sign \
+            --ks /tmp/wallblock-release.keystore \
+            --ks-key-alias "$KEY_ALIAS" \
+            --ks-pass "pass:$KEYSTORE_PASS" \
+            --key-pass "pass:$KEY_PASS" \
+            --v1-signing-enabled true \
+            --v2-signing-enabled true \
+            --v3-signing-enabled true \
+            --out release-artifacts/wall-block-android-lite.apk \
+            /tmp/wall-block-aligned.apk
+
+          "$BUILD_TOOLS_DIR/apksigner" verify --verbose --print-certs release-artifacts/wall-block-android-lite.apk | tee /tmp/verify.txt
+          SHA256_CERT=$(grep -i "SHA-256 digest:" /tmp/verify.txt | head -n 1 | awk -F': ' '{print $2}')
+          echo "cert_sha256=$SHA256_CERT" >> "$GITHUB_OUTPUT"
+
+          rm -f /tmp/wallblock-release.keystore /tmp/wall-block-aligned.apk
+          ls -lh release-artifacts/wall-block-android-lite.apk
+
+      - name: Déposer l'APK Release signé
+        if: steps.check_secrets.outputs.has_keystore == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-lite-apk
+          path: release-artifacts/wall-block-android-lite.apk
+
+  publish-release:
+    name: Publier la GitHub Release
+    runs-on: ubuntu-latest
+    needs: [build-web-lite, build-android-lite]
+    if: startsWith(github.ref, 'refs/tags/v') || github.event.inputs.release_tag != ''
+    steps:
+      - name: Récupérer les artefacts compilés
+        uses: actions/download-artifact@v4
+        with:
+          path: downloaded
+
+      - name: Calculer les empreintes SHA256SUMS
+        run: |
+          mkdir -p final-release
+          cp downloaded/web-lite-bundle/wall-block-web-offline-lite.zip final-release/
+          if [[ -f downloaded/android-lite-apk/wall-block-android-lite.apk ]]; then
+            cp downloaded/android-lite-apk/wall-block-android-lite.apk final-release/
+          fi
+          (cd final-release && sha256sum * > SHA256SUMS.txt)
+          cat final-release/SHA256SUMS.txt
+
+      - name: Publier la Release GitHub
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.event.inputs.release_tag != '' && github.event.inputs.release_tag || github.ref_name }}
+          name: "Wall Block ${{ github.event.inputs.release_tag != '' && github.event.inputs.release_tag || github.ref_name }} (Version Légère)"
+          body: |
+            ### Wall Block — Release Officielle Légère (100 % Hors Ligne)
+            - **Bundle Web PWA hors-ligne** : `wall-block-web-offline-lite.zip`
+            - **Application Android (R8 allégée)** : `wall-block-android-lite.apk` (si keystore configuré)
+            - **Empreinte certificat signature APK (SHA-256)** : `${{ needs.build-android-lite.outputs.cert_sha256 || 'Non signée (secrets absents)' }}`
+            - **Intégrité fichiers** : voir `SHA256SUMS.txt`
+          files: |
+            final-release/wall-block-web-offline-lite.zip
+            final-release/SHA256SUMS.txt
+            final-release/wall-block-android-lite.apk
+          fail_on_unmatched_files: false

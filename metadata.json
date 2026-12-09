@@ -1,0 +1,6 @@
+{
+  "name": "Wall Block",
+  "description": "Jeu de stratégie tactique sur plateau 9x9 jouable 100 % hors ligne contre une IA adaptative ou à deux joueurs.",
+  "requestFramePermissions": [],
+  "majorCapabilities": []
+}

@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <rect width="512" height="512" rx="112" fill="#14171C"/>
+  <rect x="76" y="76" width="360" height="360" rx="44" fill="#232830" stroke="#363D49" stroke-width="6"/>
+  <!-- 3x3 stylized architectural grid -->
+  <rect x="112" y="112" width="84" height="84" rx="14" fill="#E8E2D5"/>
+  <rect x="214" y="112" width="84" height="84" rx="14" fill="#E8E2D5"/>
+  <rect x="316" y="112" width="84" height="84" rx="14" fill="#E8E2D5"/>
+  <rect x="112" y="214" width="84" height="84" rx="14" fill="#E8E2D5"/>
+  <rect x="214" y="214" width="84" height="84" rx="14" fill="#E8E2D5"/>
+  <rect x="316" y="214" width="84" height="84" rx="14" fill="#E8E2D5"/>
+  <rect x="112" y="316" width="84" height="84" rx="14" fill="#E8E2D5"/>
+  <rect x="214" y="316" width="84" height="84" rx="14" fill="#E8E2D5"/>
+  <rect x="316" y="316" width="84" height="84" rx="14" fill="#E8E2D5"/>
+  <!-- Two walls -->
+  <rect x="112" y="198" width="186" height="14" rx="7" fill="#D97706"/>
+  <rect x="300" y="214" width="14" height="186" rx="7" fill="#3B82F6"/>
+  <!-- Two pawns -->
+  <circle cx="154" cy="358" r="26" fill="#D97706"/>
+  <circle cx="154" cy="358" r="11" fill="#FEF3C7"/>
+  <circle cx="358" cy="154" r="26" fill="#3B82F6"/>
+  <circle cx="358" cy="154" r="11" fill="#DBEAFE"/>
+</svg>
