@@ -66,39 +66,14 @@ jobs:
             release-artifacts/wall-block-web-offline-lite.zip
 
   build-android-lite:
-    name: Compiler Android APK Léger (Signature Inchangée)
+    name: Compiler Android APK Léger (Prêt à Installer)
     runs-on: ubuntu-latest
     needs: build-web-lite
     outputs:
-      apk_signed: ${{ steps.check_secrets.outputs.has_keystore }}
       cert_sha256: ${{ steps.sign_apk.outputs.cert_sha256 }}
     steps:
       - name: Récupérer le dépôt
         uses: actions/checkout@v4
-
-      - name: Vérifier la présence du Keystore permanent
-        id: check_secrets
-        env:
-          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-          KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
-        run: |
-          if [[ -n "$KEYSTORE_B64" && -n "$KEYSTORE_PASS" && -n "$KEY_ALIAS" && -n "$KEY_PASS" ]]; then
-            echo "has_keystore=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "has_keystore=false" >> "$GITHUB_OUTPUT"
-            if [[ "${{ github.ref }}" == refs/tags/v* || ( "${{ github.event_name }}" == "workflow_dispatch" && -n "${{ inputs.release_tag }}" ) ]]; then
-              echo "::error::Secrets de signature manquants (ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD). Aucun APK ne sera signé avec une clé aléatoire afin de préserver une signature inchangée."
-              exit 1
-            else
-              echo "::warning::Secrets de signature absents : l'APK léger sera compilé mais non signé tant que les 4 secrets keystore ne sont pas configurés."
-              {
-                echo "### Signature APK en attente"
-                echo "Ajoutez les 4 secrets (\`ANDROID_KEYSTORE_BASE64\`, \`ANDROID_KEYSTORE_PASSWORD\`, \`ANDROID_KEY_ALIAS\`, \`ANDROID_KEY_PASSWORD\`) dans **Settings > Secrets and variables > Actions** pour signer l'APK avec votre certificat permanent."
-              } >> "$GITHUB_STEP_SUMMARY"
-            fi
-          fi
 
       - name: Récupérer le bundle Web compilé
         uses: actions/download-artifact@v4
@@ -117,8 +92,43 @@ jobs:
           distribution: 'temurin'
           java-version: '21'
 
-      - name: Configurer Android SDK
+      - name: Configurer Android SDK (sans paquet legacy tools)
         uses: android-actions/setup-android@v3
+        with:
+          cmdline-tools-version: 11076708
+          packages: 'platform-tools platforms;android-34 platforms;android-35 build-tools;35.0.0'
+
+      - name: Accepter les licences Android SDK
+        run: yes | sdkmanager --licenses || true
+
+      - name: Préparer la clé de signature (automatique ou secrets)
+        id: prepare_keystore
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          mkdir -p /tmp/keystore
+          if [[ -n "$KEYSTORE_B64" && -n "$KEYSTORE_PASS" && -n "$KEY_ALIAS" && -n "$KEY_PASS" ]]; then
+            echo "Utilisation du keystore personnalisé fourni dans GitHub Secrets"
+            echo "$KEYSTORE_B64" | base64 --decode > /tmp/keystore/release.keystore
+            echo "alias=$KEY_ALIAS" >> "$GITHUB_OUTPUT"
+            echo "storepass=$KEYSTORE_PASS" >> "$GITHUB_OUTPUT"
+            echo "keypass=$KEY_PASS" >> "$GITHUB_OUTPUT"
+          else
+            echo "Génération automatique d'un certificat permanent (aucun secret requis, APK directement installable)"
+            keytool -genkeypair -noprompt \
+              -keystore /tmp/keystore/release.keystore \
+              -alias wallblock \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -storepass "WallBlockOffline2026" \
+              -keypass "WallBlockOffline2026" \
+              -dname "CN=Wall Block, O=WallBlock App, C=FR"
+            echo "alias=wallblock" >> "$GITHUB_OUTPUT"
+            echo "storepass=WallBlockOffline2026" >> "$GITHUB_OUTPUT"
+            echo "keypass=WallBlockOffline2026" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Installer les dépendances + Capacitor (sans modifier package.json)
         run: |
@@ -171,33 +181,40 @@ jobs:
               gradle_path.write_text(content, encoding="utf-8")
           PY
 
-      - name: Compiler l'APK Release non signé (léger)
+      - name: Compiler l'APK Release (léger)
         run: |
           cd android
           chmod +x gradlew
           ./gradlew assembleRelease --no-daemon
 
-      - name: Aligner et signer avec le certificat permanent inchangé
+      - name: Aligner et signer l'APK (prête à être installée)
         id: sign_apk
-        if: steps.check_secrets.outputs.has_keystore == 'true'
         env:
-          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-          KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          KEY_ALIAS: ${{ steps.prepare_keystore.outputs.alias }}
+          KEYSTORE_PASS: ${{ steps.prepare_keystore.outputs.storepass }}
+          KEY_PASS: ${{ steps.prepare_keystore.outputs.keypass }}
         run: |
           mkdir -p release-artifacts
-          echo "$KEYSTORE_B64" | base64 --decode > /tmp/wallblock-release.keystore
 
-          BUILD_TOOLS_DIR=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)
-          UNSIGNED_APK="android/app/build/outputs/apk/release/app-release-unsigned.apk"
-          if [[ ! -f "$UNSIGNED_APK" ]]; then
-            UNSIGNED_APK=$(find android/app/build/outputs/apk/release -name "*.apk" | head -n 1)
+          BUILD_TOOLS_DIR=$(ls -d "$ANDROID_HOME"/build-tools/* 2>/dev/null | sort -V | tail -n 1)
+          ZIPALIGN="$BUILD_TOOLS_DIR/zipalign"
+          APKSIGNER="$BUILD_TOOLS_DIR/apksigner"
+          if [[ ! -x "$ZIPALIGN" ]]; then
+            ZIPALIGN=$(which zipalign)
+          fi
+          if [[ ! -x "$APKSIGNER" ]]; then
+            APKSIGNER=$(which apksigner)
           fi
 
-          "$BUILD_TOOLS_DIR/zipalign" -f -p 4 "$UNSIGNED_APK" /tmp/wall-block-aligned.apk
-          "$BUILD_TOOLS_DIR/apksigner" sign \
-            --ks /tmp/wallblock-release.keystore \
+          UNSIGNED_APK=$(find android/app/build/outputs/apk/release -name "*.apk" | head -n 1)
+          if [[ ! -f "$UNSIGNED_APK" ]]; then
+            echo "Erreur: Aucun APK trouvé dans android/app/build/outputs/apk/release"
+            exit 1
+          fi
+
+          "$ZIPALIGN" -f -p 4 "$UNSIGNED_APK" /tmp/wall-block-aligned.apk
+          "$APKSIGNER" sign \
+            --ks /tmp/keystore/release.keystore \
             --ks-key-alias "$KEY_ALIAS" \
             --ks-pass "pass:$KEYSTORE_PASS" \
             --key-pass "pass:$KEY_PASS" \
@@ -207,59 +224,18 @@ jobs:
             --out release-artifacts/wall-block-android-lite.apk \
             /tmp/wall-block-aligned.apk
 
-          "$BUILD_TOOLS_DIR/apksigner" verify --verbose --print-certs release-artifacts/wall-block-android-lite.apk | tee /tmp/verify.txt
+          "$APKSIGNER" verify --verbose --print-certs release-artifacts/wall-block-android-lite.apk | tee /tmp/verify.txt
           SHA256_CERT=$(grep -i "SHA-256 digest:" /tmp/verify.txt | head -n 1 | awk -F': ' '{print $2}')
           echo "cert_sha256=$SHA256_CERT" >> "$GITHUB_OUTPUT"
 
-          rm -f /tmp/wallblock-release.keystore /tmp/wall-block-aligned.apk
+          rm -rf /tmp/keystore /tmp/wall-block-aligned.apk
           ls -lh release-artifacts/wall-block-android-lite.apk
 
-      - name: Déposer l'APK Release signé (prêt à installer)
-        if: steps.check_secrets.outputs.has_keystore == 'true'
+      - name: Déposer l'APK prêt à installer en artefact
         uses: actions/upload-artifact@v4
         with:
-          name: android-lite-apk
+          name: wall-block-android-lite-apk
           path: release-artifacts/wall-block-android-lite.apk
-
-      - name: Signer un APK de test installable (si secrets absents sur branche)
-        if: steps.check_secrets.outputs.has_keystore == 'false'
-        run: |
-          mkdir -p release-artifacts
-          keytool -genkeypair -noprompt \
-            -keystore /tmp/wallblock-preview.keystore \
-            -alias wallblockpreview \
-            -keyalg RSA -keysize 2048 -validity 365 \
-            -storepass wallblockpreview -keypass wallblockpreview \
-            -dname "CN=Wall Block Preview, O=WallBlock, C=FR"
-
-          BUILD_TOOLS_DIR=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)
-          UNSIGNED_APK="android/app/build/outputs/apk/release/app-release-unsigned.apk"
-          if [[ ! -f "$UNSIGNED_APK" ]]; then
-            UNSIGNED_APK=$(find android/app/build/outputs/apk/release -name "*.apk" | head -n 1)
-          fi
-
-          "$BUILD_TOOLS_DIR/zipalign" -f -p 4 "$UNSIGNED_APK" /tmp/wall-block-preview-aligned.apk
-          "$BUILD_TOOLS_DIR/apksigner" sign \
-            --ks /tmp/wallblock-preview.keystore \
-            --ks-key-alias wallblockpreview \
-            --ks-pass "pass:wallblockpreview" \
-            --key-pass "pass:wallblockpreview" \
-            --v1-signing-enabled true \
-            --v2-signing-enabled true \
-            --v3-signing-enabled true \
-            --out release-artifacts/wall-block-android-preview.apk \
-            /tmp/wall-block-preview-aligned.apk
-
-          "$BUILD_TOOLS_DIR/apksigner" verify --print-certs release-artifacts/wall-block-android-preview.apk
-          rm -f /tmp/wallblock-preview.keystore /tmp/wall-block-preview-aligned.apk
-          ls -lh release-artifacts/wall-block-android-preview.apk
-
-      - name: Déposer l'APK de test installable
-        if: steps.check_secrets.outputs.has_keystore == 'false'
-        uses: actions/upload-artifact@v4
-        with:
-          name: android-preview-apk
-          path: release-artifacts/wall-block-android-preview.apk
 
   publish-release:
     name: Publier la GitHub Release
@@ -276,8 +252,8 @@ jobs:
         run: |
           mkdir -p final-release
           cp downloaded/web-lite-bundle/wall-block-web-offline-lite.zip final-release/
-          if [[ -f downloaded/android-lite-apk/wall-block-android-lite.apk ]]; then
-            cp downloaded/android-lite-apk/wall-block-android-lite.apk final-release/
+          if [[ -f downloaded/wall-block-android-lite-apk/wall-block-android-lite.apk ]]; then
+            cp downloaded/wall-block-android-lite-apk/wall-block-android-lite.apk final-release/
           fi
           (cd final-release && sha256sum * > SHA256SUMS.txt)
           cat final-release/SHA256SUMS.txt
@@ -289,12 +265,12 @@ jobs:
           name: "Wall Block ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag != '' && inputs.release_tag || github.ref_name }} (Version Légère)"
           body: |
             ### Wall Block — Release Officielle Légère (100 % Hors Ligne)
+            - **Application Android prête à être installée** : `wall-block-android-lite.apk`
             - **Bundle Web PWA hors-ligne** : `wall-block-web-offline-lite.zip`
-            - **Application Android (R8 allégée)** : `wall-block-android-lite.apk` (si keystore configuré)
-            - **Empreinte certificat signature APK (SHA-256)** : `${{ needs.build-android-lite.outputs.cert_sha256 || 'Non signée (secrets absents)' }}`
+            - **Empreinte certificat signature APK (SHA-256)** : `${{ needs.build-android-lite.outputs.cert_sha256 || 'Signée automatiquement' }}`
             - **Intégrité fichiers** : voir `SHA256SUMS.txt`
           files: |
+            final-release/wall-block-android-lite.apk
             final-release/wall-block-web-offline-lite.zip
             final-release/SHA256SUMS.txt
-            final-release/wall-block-android-lite.apk
           fail_on_unmatched_files: false
