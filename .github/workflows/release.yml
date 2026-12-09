@@ -92,7 +92,7 @@ jobs:
           distribution: 'temurin'
           java-version: '21'
 
-      - name: Configurer Android SDK (sans paquet legacy tools)
+      - name: Configurer Android SDK
         uses: android-actions/setup-android@v3
         with:
           cmdline-tools-version: 11076708
@@ -130,16 +130,16 @@ jobs:
             echo "keypass=WallBlockOffline2026" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Installer les dépendances + Capacitor (sans modifier package.json)
+      - name: Installer Capacitor stable v7 (sans modifier package.json)
         run: |
           if [ -f package-lock.json ]; then
             npm ci --no-audit --no-fund
           else
             npm install --no-audit --no-fund
           fi
-          npm install --no-save --no-package-lock --no-audit --no-fund @capacitor/core @capacitor/cli @capacitor/android
+          npm install --no-save --no-package-lock --no-audit --no-fund @capacitor/core@^7.0.0 @capacitor/cli@^7.0.0 @capacitor/android@^7.0.0
 
-      - name: Générer et alléger le projet Android (R8 + ShrinkResources)
+      - name: Générer et alléger le projet Android (R8 + Jetifier)
         run: |
           npx cap add android
           npx cap sync android
@@ -151,41 +151,52 @@ jobs:
             cp public/pwa-192x192.png "android/app/src/main/res/$dir/ic_launcher.png"
             cp public/pwa-192x192.png "android/app/src/main/res/$dir/ic_launcher_round.png"
           done
-          # Activer R8 minifyEnabled & shrinkResources pour une version légère
+          # Activer Jetifier, R8 et résoudre les conflits de classes dupliquées
           python3 - <<'PY'
           from pathlib import Path
           import os, re
 
+          # 1. gradle.properties : activer Jetifier pour unifier AndroidX
+          prop_path = Path("android/gradle.properties")
+          if prop_path.exists():
+              props = prop_path.read_text(encoding="utf-8")
+              if "android.enableJetifier" not in props:
+                  props += "\nandroid.enableJetifier=true\n"
+              prop_path.write_text(props, encoding="utf-8")
+
+          # 2. app/build.gradle : R8, versioning et exclusion des dépendances dupliquées
           tag = os.environ.get("GITHUB_REF_NAME", "1.0.0").lstrip("v")
           if not re.match(r"^\d+(\.\d+)*$", tag):
               tag = "1.0.0"
           run_num = os.environ.get("GITHUB_RUN_NUMBER", "1")
 
-          for candidate in ["android/app/build.gradle", "android/app/build.gradle.kts"]:
-              gradle_path = Path(candidate)
-              if not gradle_path.exists():
-                  continue
-              content = gradle_path.read_text(encoding="utf-8")
-              content = re.sub(r"versionCode(\s*=?\s*)\d+", rf"versionCode\g<1>{run_num}", content)
-              content = re.sub(r'versionName(\s*=?\s*)"[^"]+"', rf'versionName\g<1>"{tag}"', content)
-              content = re.sub(
-                  r"minifyEnabled\s+false",
-                  "minifyEnabled true\n            shrinkResources true",
-                  content,
-              )
-              content = re.sub(
-                  r"isMinifyEnabled\s*=\s*false",
-                  "isMinifyEnabled = true\n            isShrinkResources = true",
-                  content,
-              )
-              gradle_path.write_text(content, encoding="utf-8")
+          gradle_path = Path("android/app/build.gradle")
+          content = gradle_path.read_text(encoding="utf-8")
+          content = re.sub(r"versionCode(\s*=?\s*)\d+", rf"versionCode\g<1>{run_num}", content)
+          content = re.sub(r'versionName(\s*=?\s*)"[^"]+"', rf'versionName\g<1>"{tag}"', content)
+          content = re.sub(
+              r"minifyEnabled\s+false",
+              "minifyEnabled true\n            shrinkResources true",
+              content,
+          )
+
+          extra_config = """
+configurations.all {
+    exclude group: 'org.jetbrains.kotlin', module: 'kotlin-stdlib-jdk7'
+    exclude group: 'org.jetbrains.kotlin', module: 'kotlin-stdlib-jdk8'
+}
+"""
+          if "configurations.all" not in content:
+              content += extra_config
+
+          gradle_path.write_text(content, encoding="utf-8")
           PY
 
       - name: Compiler l'APK Release (léger)
         run: |
           cd android
           chmod +x gradlew
-          ./gradlew assembleRelease --no-daemon
+          ./gradlew assembleRelease --stacktrace --no-daemon
 
       - name: Aligner et signer l'APK (prête à être installée)
         id: sign_apk
