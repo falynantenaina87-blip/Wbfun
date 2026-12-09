@@ -139,9 +139,14 @@ jobs:
           fi
           npm install --no-save --no-package-lock --no-audit --no-fund @capacitor/core@^7.0.0 @capacitor/cli@^7.0.0 @capacitor/android@^7.0.0
 
-      - name: Générer et alléger le projet Android (R8 + Jetifier)
+      - name: Générer et configurer le projet Android (R8 + Jetifier)
         run: |
-          npx cap add android
+          if [ ! -d dist ]; then
+            npm run build
+          fi
+          if [ ! -d android ]; then
+            npx cap add android
+          fi
           npx cap sync android
           test -f android/app/src/main/assets/public/index.html
           # Copier les icônes PWA dans les ressources mipmap Android
@@ -151,46 +156,8 @@ jobs:
             cp public/pwa-192x192.png "android/app/src/main/res/$dir/ic_launcher.png"
             cp public/pwa-192x192.png "android/app/src/main/res/$dir/ic_launcher_round.png"
           done
-          # Activer Jetifier, R8 et résoudre les conflits de classes dupliquées
-          python3 - <<'PY'
-          from pathlib import Path
-          import os, re
-
-          # 1. gradle.properties : activer Jetifier pour unifier AndroidX
-          prop_path = Path("android/gradle.properties")
-          if prop_path.exists():
-              props = prop_path.read_text(encoding="utf-8")
-              if "android.enableJetifier" not in props:
-                  props += "\nandroid.enableJetifier=true\n"
-              prop_path.write_text(props, encoding="utf-8")
-
-          # 2. app/build.gradle : R8, versioning et exclusion des dépendances dupliquées
-          tag = os.environ.get("GITHUB_REF_NAME", "1.0.0").lstrip("v")
-          if not re.match(r"^\d+(\.\d+)*$", tag):
-              tag = "1.0.0"
-          run_num = os.environ.get("GITHUB_RUN_NUMBER", "1")
-
-          gradle_path = Path("android/app/build.gradle")
-          content = gradle_path.read_text(encoding="utf-8")
-          content = re.sub(r"versionCode(\s*=?\s*)\d+", rf"versionCode\g<1>{run_num}", content)
-          content = re.sub(r'versionName(\s*=?\s*)"[^"]+"', rf'versionName\g<1>"{tag}"', content)
-          content = re.sub(
-              r"minifyEnabled\s+false",
-              "minifyEnabled true\n            shrinkResources true",
-              content,
-          )
-
-          extra_config = """
-configurations.all {
-    exclude group: 'org.jetbrains.kotlin', module: 'kotlin-stdlib-jdk7'
-    exclude group: 'org.jetbrains.kotlin', module: 'kotlin-stdlib-jdk8'
-}
-"""
-          if "configurations.all" not in content:
-              content += extra_config
-
-          gradle_path.write_text(content, encoding="utf-8")
-          PY
+          # Appliquer les optimisations R8, Jetifier et exclusions de doublons
+          node scripts/prepare-android.cjs
 
       - name: Compiler l'APK Release (léger)
         run: |
